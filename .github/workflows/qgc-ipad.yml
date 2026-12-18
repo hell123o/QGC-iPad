@@ -66,32 +66,7 @@ jobs:
           exe=$(plutil -extract CFBundleExecutable raw "$info")
           lipo "$app/$exe" -verify_arch arm64
           xcrun vtool -show-build "$app/$exe" | tee build-platform.txt
-          grep -Ei 'platform[[:space:]]+IOS[[:space:]]*
-          python3 - "$info" <<'PY'
-          import plistlib, sys
-          path = sys.argv[1]
-          with open(path,'rb') as f:
-              p = plistlib.load(f)
-          print('Original device family:',p.get('UIDeviceFamily'))
-          if 2 not in p.get('UIDeviceFamily', []):
-              # Ninja does not always apply Xcode device-family attributes.
-              p['UIDeviceFamily'] = [1,2]
-              with open(path,'wb') as f:
-                  plistlib.dump(p,f)
-          with open(path,'rb') as f:
-              assert 2 in plistlib.load(f)['UIDeviceFamily']
-          PY
-          out=QGC-5.1.5-unsigned.ipa
-          ditto -c -k --keepParent --norsrc Payload "$out"
-          unzip -tq "$out"
-          shasum -a 256 "$out" | tee "$out.sha256"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: QGC-5.1.5-unsigned
-          path: ${{ runner.temp }}/QGC-5.1.5-unsigned.ipa*
-          if-no-files-found: error
-          retention-days: 7
- build-platform.txt
+          grep -Ei 'platform[[:space:]]+IOS[[:space:]]*$' build-platform.txt
           python3 - "$info" <<'PY'
           import plistlib, sys
           path = sys.argv[1]
