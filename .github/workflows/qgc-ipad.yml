@@ -1,0 +1,92 @@
+# Adapted from https://github.com/mavlink/qgroundcontrol/blob/v5.1.5/.github/workflows/ios.yml
+name: QGC 5.1.5 iPad
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        build_type: [Release]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGE: QGroundControl
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: mavlink/qgroundcontrol
+          ref: 3a67d31f0c36bf3fe38ec52970d250a89d0aaf67
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify upstream tag
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse 'v5.1.5^{commit}')"
+      - name: Build Setup (iOS)
+        id: setup
+        uses: ./.github/actions/build-setup
+        with:
+          mode: ios
+          build-type: ${{ matrix.build_type }}
+          cpm-modules: ${{ runner.temp }}/build/cpm_modules
+
+      - name: Configure
+        uses: ./.github/actions/cmake-configure
+        with:
+          build-dir: ${{ runner.temp }}/build
+          build-type: ${{ matrix.build_type }}
+          # Qt6LinguistTools cmake config ships with the desktop qtbase install (host),
+          # not iOS qtbase; point CMake at the host copy directly.
+          # CMAKE_OSX_ARCHITECTURES matches the iOS preset and opts out of the
+          # macOS universal-build default in the top-level CMakeLists.
+          extra-args: >-
+            -DQT_HOST_PATH=${{ env.QT_ROOT_DIR }}/../macos
+            -DQt6LinguistTools_DIR=${{ env.QT_ROOT_DIR }}/../macos/lib/cmake/Qt6LinguistTools
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+
+      - name: Build
+        uses: ./.github/actions/cmake-build
+        with:
+          build-dir: ${{ runner.temp }}/build
+          build-type: ${{ matrix.build_type }}
+
+      - name: Package unsigned device IPA
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p Payload
+          ditto "build/Release/$PACKAGE.app" "Payload/$PACKAGE.app"
+          app="Payload/$PACKAGE.app"
+          info="$app/Info.plist"
+          plutil -lint "$info"
+          exe=$(plutil -extract CFBundleExecutable raw "$info")
+          lipo -verify_arch arm64 "$app/$exe"
+          xcrun vtool -show-build "$app/$exe" | grep -E 'platform +IOS$'
+          python3 - "$info" <<'PY'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path,'rb') as f:
+              p = plistlib.load(f)
+          print('Original device family:',p.get('UIDeviceFamily'))
+          if 2 not in p.get('UIDeviceFamily', []):
+              # Ninja does not always apply Xcode device-family attributes.
+              p['UIDeviceFamily'] = [1,2]
+              with open(path,'wb') as f:
+                  plistlib.dump(p,f)
+          with open(path,'rb') as f:
+              assert 2 in plistlib.load(f)['UIDeviceFamily']
+          PY
+          out=QGC-5.1.5-unsigned.ipa
+          ditto -c -k --keepParent --norsrc Payload "$out"
+          unzip -tq "$out"
+          shasum -a 256 "$out" | tee "$out.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QGC-5.1.5-unsigned
+          path: ${{ runner.temp }}/QGC-5.1.5-unsigned.ipa*
+          if-no-files-found: error
+          retention-days: 7
