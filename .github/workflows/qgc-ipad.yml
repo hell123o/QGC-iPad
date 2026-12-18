@@ -68,26 +68,62 @@ jobs:
           xcrun vtool -show-build "$app/$exe" | tee build-platform.txt
           grep -Ei 'platform[[:space:]]+IOS[[:space:]]*$' build-platform.txt
           python3 - "$info" <<'PY'
-          import plistlib, sys
-          path = sys.argv[1]
-          with open(path,'rb') as f:
-              p = plistlib.load(f)
-          print('Original device family:',p.get('UIDeviceFamily'))
-          if 2 not in p.get('UIDeviceFamily', []):
-              # Ninja does not always apply Xcode device-family attributes.
-              p['UIDeviceFamily'] = [1,2]
-              with open(path,'wb') as f:
-                  plistlib.dump(p,f)
-          with open(path,'rb') as f:
-              assert 2 in plistlib.load(f)['UIDeviceFamily']
+          import plistlib, sys, subprocess, re, pathlib, shutil
+          P = pathlib.Path
+          info = P(sys.argv[1])
+          app = info.parent
+          p = plistlib.loads(info.read_bytes())
+          p.update(UIDeviceFamily=[1,2], MinimumOSVersion='17.0', CFBundleSupportedPlatforms=['iPhoneOS'],
+                   NSLocationWhenInUseUsageDescription='Show the ground station location on the map.',
+                   NSLocalNetworkUsageDescription='Connect to MAVLink vehicles and receive video on the local network.',
+                   UISupportedInterfaceOrientations=['UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'])
+          for k in ['NSPrincipalClass','LSMinimumSystemVersion','LSRequiresCarbon','NSAppSleepDisabled','NSHighResolutionCapable','NSSupportsAutomaticGraphicsSwitching','CFBundleIconFile']:
+              p.pop(k,None)
+          info.write_bytes(plistlib.dumps(p))
+          main = app/p['CFBundleExecutable']
+          dest = app/'Frameworks'
+          dest.mkdir(exist_ok=True)
+          def out(*args):
+              return subprocess.check_output(args,text=True)
+          def paths(binary):
+              return re.findall(r'cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset',out('otool','-l',binary))
+          def deps(binary):
+              return re.findall(r'^\s+@rpath/(\S+) \(compatibility',out('otool','-L',binary),re.M)
+          roots = [P(x) for x in paths(main) if x.startswith('/')]
+          print('Search paths:',roots)
+          queue = [main]
+          for binary in queue:
+              for rel in deps(binary):
+                  target = dest/rel
+                  if target.exists(): continue
+                  source = next((r/rel for r in roots if (r/rel).is_file()),None)
+                  assert source, rel
+                  print('Embedding',source)
+                  out('ditto',source.parent,target.parent)
+                  assert target.is_file()
+                  meta = target.parent/'Info.plist'
+                  if not meta.exists():
+                      meta.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='org.mavlink.'+target.name.replace('_','-'),CFBundleName=target.name,CFBundleExecutable=target.name,CFBundleVersion='1',CFBundleShortVersionString='1.0',CFBundlePackageType='FMWK',MinimumOSVersion='17.0',CFBundleSupportedPlatforms=['iPhoneOS'])))
+                  queue.append(target)
+          assert len(queue)>=7, queue
+          for binary in queue:
+              out('lipo',binary,'-verify_arch','arm64')
+              assert re.search(r'platform\s+IOS\b',out('xcrun','vtool','-show-build',binary),re.I), binary
+              args = []
+              for r in paths(binary):
+                  if r.startswith('/Users/'): args += ['-delete_rpath',r]
+              if binary==main: args += ['-add_rpath','@executable_path/Frameworks']
+              if args: out('install_name_tool',*args,binary)
+              for rel in deps(binary): assert (dest/rel).is_file(),rel
+          assert '@executable_path/Frameworks' in paths(main)
           PY
-          out=QGC-5.1.5-unsigned.ipa
+          out=QGC-5.1.5-r2-unsigned.ipa
           ditto -c -k --keepParent --norsrc Payload "$out"
           unzip -tq "$out"
           shasum -a 256 "$out" | tee "$out.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: QGC-5.1.5-unsigned
-          path: ${{ runner.temp }}/QGC-5.1.5-unsigned.ipa*
+          name: QGC-5.1.5-r2-unsigned
+          path: ${{ runner.temp }}/QGC-5.1.5-r2-unsigned.ipa*
           if-no-files-found: error
           retention-days: 7
